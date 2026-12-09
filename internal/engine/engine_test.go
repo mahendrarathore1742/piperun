@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/piperun/piperun/internal/schema"
@@ -120,8 +119,7 @@ func TestEvalConditionEnvEqual(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_COND_EQ", "hello")
-	defer os.Unsetenv("TEST_COND_EQ")
+	t.Setenv("TEST_COND_EQ", "hello")
 
 	if !eng.evalCondition(`env("TEST_COND_EQ") == "hello"`) {
 		t.Error("expected true for env == hello")
@@ -137,8 +135,7 @@ func TestEvalConditionEnvNotEqual(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_COND_NEQ", "hello")
-	defer os.Unsetenv("TEST_COND_NEQ")
+	t.Setenv("TEST_COND_NEQ", "hello")
 
 	if eng.evalCondition(`env("TEST_COND_NEQ") != "hello"`) {
 		t.Error("expected false for env != hello")
@@ -190,8 +187,7 @@ func TestEvalConditionRegex(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_REGEX", "feature-123")
-	defer os.Unsetenv("TEST_REGEX")
+	t.Setenv("TEST_REGEX", "feature-123")
 
 	if !eng.evalCondition(`env("TEST_REGEX") =~ "feature-\d+"`) {
 		t.Error("expected regex match")
@@ -210,10 +206,8 @@ func TestEvalConditionLogicalOperators(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_CI", "true")
-	os.Setenv("TEST_BRANCH", "main")
-	defer os.Unsetenv("TEST_CI")
-	defer os.Unsetenv("TEST_BRANCH")
+	t.Setenv("TEST_CI", "true")
+	t.Setenv("TEST_BRANCH", "main")
 
 	// AND
 	if !eng.evalCondition(`env("TEST_CI") == "true" && env("TEST_BRANCH") == "main"`) {
@@ -238,8 +232,7 @@ func TestEvalConditionNegation(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_NEG", "true")
-	defer os.Unsetenv("TEST_NEG")
+	t.Setenv("TEST_NEG", "true")
 
 	if eng.evalCondition(`!env("TEST_NEG") == "true"`) {
 		t.Error("expected negation to be false")
@@ -255,19 +248,18 @@ func TestEvalConditionTruthy(t *testing.T) {
 		Locals:    make(map[string]string),
 	})
 
-	os.Setenv("TEST_TRUTHY", "yes")
-	defer os.Unsetenv("TEST_TRUTHY")
+	t.Setenv("TEST_TRUTHY", "yes")
 
 	if !eng.evalCondition(`env("TEST_TRUTHY")`) {
 		t.Error("expected truthy check to be true")
 	}
 
-	os.Setenv("TEST_FALSY", "false")
+	t.Setenv("TEST_FALSY", "false")
 	if eng.evalCondition(`env("TEST_FALSY")`) {
 		t.Error("expected 'false' to be falsy")
 	}
 
-	os.Setenv("TEST_ZERO", "0")
+	t.Setenv("TEST_ZERO", "0")
 	if eng.evalCondition(`env("TEST_ZERO")`) {
 		t.Error("expected '0' to be falsy")
 	}
