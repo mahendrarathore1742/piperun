@@ -125,14 +125,11 @@ func (e *Engine) shouldRun(st *schema.Stage) bool {
 			return false
 		}
 	}
-	// If allow list is non-empty, stage must be in it
-	if len(e.Allow) > 0 {
-		for _, a := range e.Allow {
-			if a == st.Name {
-				return true
-			}
+	// Explicit allow (+stage.x) force-includes the stage regardless of lifecycle
+	for _, a := range e.Allow {
+		if a == st.Name {
+			return true
 		}
-		return false
 	}
 	// Lifecycle filtering
 	if len(st.Lifecycle) > 0 {

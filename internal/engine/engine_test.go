@@ -416,3 +416,58 @@ func TestEngineInterpolateLocalsWithVars(t *testing.T) {
 		t.Errorf("expected output to contain %q, got:\n%s", "app-prod", out)
 	}
 }
+
+func TestEngineAllowForceIncludeWithLifecycle(t *testing.T) {
+	p := &schema.Pipeline{
+		Version: 2,
+		Stages: map[string]*schema.Stage{
+			"compile":    {Name: "compile", Lifecycle: []string{"build"}, Script: "echo compile"},
+			"push_image": {Name: "push_image", Lifecycle: []string{"deploy"}, Script: "echo push"},
+			"other":      {Name: "other", Lifecycle: []string{"other"}, Script: "echo other"},
+		},
+		Variables: make(map[string]*schema.Variable),
+		Locals:    make(map[string]string),
+	}
+
+	eng := New(p)
+	eng.Lifecycle = "build"
+	eng.Allow = []string{"push_image"}
+	eng.Block = []string{"compile"}
+
+	results, err := eng.Run(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got := make(map[string]string, len(results))
+	for _, r := range results {
+		got[r.Stage] = r.Status
+	}
+
+	// compile is explicitly blocked; push_image is force-included; other does not match lifecycle.
+	if got["compile"] != "skipped" {
+		t.Errorf("compile status = %q, want skipped", got["compile"])
+	}
+	if got["push_image"] != "success" {
+		t.Errorf("push_image status = %q, want success", got["push_image"])
+	}
+	if got["other"] != "skipped" {
+		t.Errorf("other status = %q, want skipped", got["other"])
+	}
+
+	// Without Block, both lifecycle-matched and force-included stages run.
+	eng2 := New(p)
+	eng2.Lifecycle = "build"
+	eng2.Allow = []string{"push_image"}
+	results2, err := eng2.Run(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got2 := make(map[string]string, len(results2))
+	for _, r := range results2 {
+		got2[r.Stage] = r.Status
+	}
+	if got2["compile"] != "success" || got2["push_image"] != "success" || got2["other"] != "skipped" {
+		t.Errorf("unexpected statuses with lifecycle+allow: %v", got2)
+	}
+}
