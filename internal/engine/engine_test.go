@@ -378,3 +378,41 @@ func TestEngineDryRunContainerNoScript(t *testing.T) {
 		t.Errorf("expected output to contain %q, got:\n%s", want, out)
 	}
 }
+
+func TestEngineInterpolateLocalsWithVars(t *testing.T) {
+	p := &schema.Pipeline{
+		Version: 2,
+		Stages: map[string]*schema.Stage{
+			"greet": {
+				Name:   "greet",
+				Script: "echo ${local.tag}",
+			},
+		},
+		Variables: make(map[string]*schema.Variable),
+		Locals: map[string]string{
+			"prefix": "app",
+			"tag":    "${local.prefix}-${var.env}",
+		},
+	}
+
+	eng := New(p)
+	eng.Variables["env"] = "prod"
+
+	var (
+		results []Result
+		runErr  error
+	)
+	out := captureStdout(t, func() {
+		results, runErr = eng.Run(context.Background())
+	})
+
+	if runErr != nil {
+		t.Fatalf("unexpected error: %v", runErr)
+	}
+	if len(results) != 1 || results[0].Status != "success" {
+		t.Fatalf("expected 1 success result, got %+v", results)
+	}
+	if !strings.Contains(out, "app-prod") {
+		t.Errorf("expected output to contain %q, got:\n%s", "app-prod", out)
+	}
+}

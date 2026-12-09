@@ -253,16 +253,26 @@ func (e *Engine) runContainer(ctx context.Context, stage, image, script string) 
 	return err
 }
 
-// interpolateWithEach performs ${var.xxx}, ${local.xxx}, and ${each.value} substitution.
+// interpolateWithEach performs ${local.xxx}, ${var.xxx}, and ${each.value} substitution.
 func (e *Engine) interpolateWithEach(s string, eachValue *string) string {
 	result := s
+	// Expand locals first (in bounded passes) so locals can reference other locals or ${var.xxx}.
+	for pass := 0; pass < len(e.Pipeline.Locals); pass++ {
+		changed := false
+		for k, v := range e.Pipeline.Locals {
+			placeholder := fmt.Sprintf("${local.%s}", k)
+			if strings.Contains(result, placeholder) {
+				result = strings.ReplaceAll(result, placeholder, v)
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
 	// Variable interpolation
 	for k, v := range e.Variables {
 		result = strings.ReplaceAll(result, fmt.Sprintf("${var.%s}", k), v)
-	}
-	// Locals interpolation
-	for k, v := range e.Pipeline.Locals {
-		result = strings.ReplaceAll(result, fmt.Sprintf("${local.%s}", k), v)
 	}
 	// each.value interpolation
 	if eachValue != nil {

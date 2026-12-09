@@ -4,6 +4,7 @@ package parser
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -11,6 +12,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/piperun/piperun/internal/schema"
 )
@@ -60,23 +62,82 @@ type rawLocals struct {
 	Remain hcl.Body `hcl:",remain"`
 }
 
-// decodeLocals extracts string attributes from a locals block body.
-func decodeLocals(body hcl.Body, ctx *hcl.EvalContext) (map[string]string, error) {
-	attrs, diags := body.JustAttributes()
-	if diags.HasErrors() {
-		return nil, diags
+// resolveLocals evaluates all locals blocks prior to decoding stages so that
+// stage blocks can reference local.* values. It supports locals referencing
+// var.* placeholders and other locals in any order.
+func resolveLocals(body hcl.Body, baseCtx *hcl.EvalContext) (map[string]cty.Value, map[string]string, error) {
+	syntaxBody, ok := body.(*hclsyntax.Body)
+	if !ok {
+		return nil, nil, nil
 	}
-	result := make(map[string]string, len(attrs))
-	for name, attr := range attrs {
-		val, diags := attr.Expr.Value(ctx)
+
+	pending := make(map[string]*hcl.Attribute)
+	for _, block := range syntaxBody.Blocks {
+		if block.Type != "locals" || len(block.Labels) > 0 {
+			continue
+		}
+		attrs, diags := block.Body.JustAttributes()
 		if diags.HasErrors() {
-			return nil, fmt.Errorf("locals.%s: %w", name, diags)
+			return nil, nil, fmt.Errorf("decode locals: %s", diags.Error())
 		}
-		if val.Type() == cty.String {
-			result[name] = val.AsString()
+		for name, attr := range attrs {
+			if _, exists := pending[name]; exists {
+				return nil, nil, fmt.Errorf("decode locals: duplicate local %q", name)
+			}
+			pending[name] = attr
 		}
 	}
-	return result, nil
+
+	if len(pending) == 0 {
+		return nil, nil, nil
+	}
+
+	vars := make(map[string]cty.Value, len(baseCtx.Variables))
+	for k, v := range baseCtx.Variables {
+		vars[k] = v
+	}
+	evalCtx := &hcl.EvalContext{Variables: vars}
+
+	resolvedVals := make(map[string]cty.Value, len(pending))
+	resolvedStrs := make(map[string]string, len(pending))
+
+	for len(pending) > 0 {
+		if len(resolvedVals) > 0 {
+			evalCtx.Variables["local"] = cty.ObjectVal(resolvedVals)
+		} else {
+			evalCtx.Variables["local"] = cty.EmptyObjectVal
+		}
+
+		names := make([]string, 0, len(pending))
+		for name := range pending {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+
+		progressed := false
+		var lastErr error
+		for _, name := range names {
+			val, diags := pending[name].Expr.Value(evalCtx)
+			if diags.HasErrors() {
+				if lastErr == nil {
+					lastErr = fmt.Errorf("locals.%s: %s", name, diags.Error())
+				}
+				continue
+			}
+			resolvedVals[name] = val
+			if strVal, err := convert.Convert(val, cty.String); err == nil && strVal.IsKnown() && !strVal.IsNull() {
+				resolvedStrs[name] = strVal.AsString()
+			}
+			delete(pending, name)
+			progressed = true
+		}
+
+		if !progressed {
+			return nil, nil, fmt.Errorf("decode locals: %w", lastErr)
+		}
+	}
+
+	return resolvedVals, resolvedStrs, nil
 }
 
 // ParseFile reads and decodes a piperun HCL file, returning a Pipeline.
@@ -104,8 +165,15 @@ func Parse(src []byte, filename string) (*schema.Pipeline, error) {
 	// --- Pass 1: quick scan for variable & stage names ---
 	varNames, stageNames := scanNames(file.Body)
 
-	// --- Build eval context with placeholders ---
+	// --- Build eval context with placeholders and evaluated locals ---
 	ctx := buildEvalContext(varNames, stageNames)
+	localVals, localStrs, err := resolveLocals(file.Body, ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(localVals) > 0 {
+		ctx.Variables["local"] = cty.ObjectVal(localVals)
+	}
 
 	// --- Pass 2: full decode ---
 	var raw rawFile
@@ -141,14 +209,8 @@ func Parse(src []byte, filename string) (*schema.Pipeline, error) {
 	}
 
 	// locals
-	for _, l := range raw.Locals {
-		locals, err := decodeLocals(l.Remain, ctx)
-		if err != nil {
-			return nil, fmt.Errorf("decode locals: %w", err)
-		}
-		for k, v := range locals {
-			p.Locals[k] = v
-		}
+	for k, v := range localStrs {
+		p.Locals[k] = v
 	}
 
 	// stages
@@ -237,7 +299,7 @@ func buildEvalContext(varNames, stageNames []string) *hcl.EvalContext {
 		variables["stage"] = cty.ObjectVal(sm)
 	}
 
-	// local.* — empty object for now (populated at runtime)
+	// local.* — initially empty; populated by resolveLocals before stage decoding
 	variables["local"] = cty.EmptyObjectVal
 
 	return &hcl.EvalContext{
