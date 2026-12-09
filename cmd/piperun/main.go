@@ -16,8 +16,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -27,73 +29,79 @@ import (
 	"github.com/piperun/piperun/internal/schema"
 )
 
-const version = "0.1.0"
+var version = "0.1.0"
 
-func main() {
-	var (
-		filePath   string
-		dryRun     bool
-		doFmt      bool
-		doValidate bool
-		showVer    bool
-		vars       flagSlice
-	)
+type cliConfig struct {
+	filePath   string
+	dryRun     bool
+	doFmt      bool
+	doValidate bool
+	showVer    bool
+	vars       flagSlice
+	lifecycle  string
+	allow      []string
+	block      []string
+}
 
-	flag.StringVar(&filePath, "f", "piperun.hcl", "path to pipeline file")
-	flag.BoolVar(&dryRun, "dry-run", false, "dry-run mode")
-	flag.BoolVar(&doFmt, "fmt", false, "format the pipeline file")
-	flag.BoolVar(&doValidate, "validate", false, "validate without executing")
-	flag.BoolVar(&showVer, "version", false, "print version")
-	flag.Var(&vars, "var", "set variable: key=value (repeatable)")
-	flag.Parse()
-
-	if showVer {
-		fmt.Printf("piperun version %s\n", version)
-		os.Exit(0)
+func parseCLI(args []string, errOut io.Writer) (cliConfig, error) {
+	cfg := cliConfig{
+		lifecycle: "default",
 	}
 
-	// -fmt mode
-	if doFmt {
-		if err := formatter.FormatFile(filePath); err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
+	fs := flag.NewFlagSet("piperun", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&cfg.filePath, "f", "piperun.hcl", "path to pipeline file")
+	fs.BoolVar(&cfg.dryRun, "dry-run", false, "dry-run mode")
+	fs.BoolVar(&cfg.doFmt, "fmt", false, "format the pipeline file")
+	fs.BoolVar(&cfg.doValidate, "validate", false, "validate without executing")
+	fs.BoolVar(&cfg.showVer, "version", false, "print version")
+	fs.Var(&cfg.vars, "var", "set variable: key=value (repeatable)")
+
+	var positional []string
+	remaining := args
+	for len(remaining) > 0 {
+		if err := fs.Parse(remaining); err != nil {
+			if errors.Is(err, flag.ErrHelp) && errOut != nil {
+				fs.SetOutput(errOut)
+				fs.Usage()
+			}
+			return cliConfig{}, err
 		}
-		fmt.Println("formatted", filePath)
-		os.Exit(0)
-	}
-
-	// -validate mode
-	if doValidate {
-		validated, err := validateFile(filePath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
+		if fs.NArg() == 0 {
+			break
 		}
-		fmt.Printf("✓ %s is valid (%d stages, %d variables)\n", filePath, len(validated.Stages), len(validated.Variables))
-		os.Exit(0)
+		// If "--" ended flag parsing, keep all remaining args as positional.
+		if idx := len(remaining) - fs.NArg() - 1; idx >= 0 && remaining[idx] == "--" {
+			positional = append(positional, fs.Args()...)
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		remaining = fs.Args()[1:]
 	}
 
-	// Parse the pipeline
-	pipeline, err := parser.ParseFile(filePath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Determine lifecycle, allow/block from positional args
-	lifecycle := "default"
-	var allow, block []string
-	for _, arg := range flag.Args() {
-		if strings.HasPrefix(arg, "+stage.") {
-			allow = append(allow, strings.TrimPrefix(arg, "+stage."))
-		} else if strings.HasPrefix(arg, "^stage.") {
-			block = append(block, strings.TrimPrefix(arg, "^stage."))
-		} else {
-			lifecycle = arg
+	for _, arg := range positional {
+		switch {
+		case strings.HasPrefix(arg, "+stage."):
+			name := strings.TrimPrefix(arg, "+stage.")
+			if name == "" {
+				return cliConfig{}, fmt.Errorf("invalid stage selector %q: missing stage name", arg)
+			}
+			cfg.allow = append(cfg.allow, name)
+		case strings.HasPrefix(arg, "^stage."):
+			name := strings.TrimPrefix(arg, "^stage.")
+			if name == "" {
+				return cliConfig{}, fmt.Errorf("invalid stage selector %q: missing stage name", arg)
+			}
+			cfg.block = append(cfg.block, name)
+		default:
+			cfg.lifecycle = arg
 		}
 	}
 
-	// Build variable map from -var flags and env
+	return cfg, nil
+}
+
+func buildVarMap(vars []string, defined map[string]*schema.Variable) map[string]string {
 	varMap := make(map[string]string)
 	for _, v := range vars {
 		parts := strings.SplitN(v, "=", 2)
@@ -101,19 +109,63 @@ func main() {
 			varMap[parts[0]] = parts[1]
 		}
 	}
-	// Fill defaults for missing vars
-	for k, vDef := range pipeline.Variables {
+	for k, vDef := range defined {
 		if _, ok := varMap[k]; !ok && vDef.Default != "" {
 			varMap[k] = vDef.Default
 		}
 	}
+	return varMap
+}
+
+func main() {
+	cfg, err := parseCLI(os.Args[1:], os.Stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(2)
+	}
+
+	if cfg.showVer {
+		fmt.Printf("piperun version %s\n", version)
+		os.Exit(0)
+	}
+
+	// -fmt mode
+	if cfg.doFmt {
+		if err := formatter.FormatFile(cfg.filePath); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("formatted", cfg.filePath)
+		os.Exit(0)
+	}
+
+	// -validate mode
+	if cfg.doValidate {
+		validated, err := validateFile(cfg.filePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ %s is valid (%d stages, %d variables)\n", cfg.filePath, len(validated.Stages), len(validated.Variables))
+		os.Exit(0)
+	}
+
+	// Parse the pipeline
+	pipeline, err := parser.ParseFile(cfg.filePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
 
 	eng := engine.New(pipeline)
-	eng.Lifecycle = lifecycle
-	eng.Allow = allow
-	eng.Block = block
-	eng.DryRun = dryRun
-	eng.Variables = varMap
+	eng.Lifecycle = cfg.lifecycle
+	eng.Allow = cfg.allow
+	eng.Block = cfg.block
+	eng.DryRun = cfg.dryRun
+	eng.Variables = buildVarMap(cfg.vars, pipeline.Variables)
 
 	ctx := context.Background()
 	_, runErr := eng.Run(ctx)
@@ -139,6 +191,10 @@ type flagSlice []string
 
 func (f *flagSlice) String() string { return strings.Join(*f, ", ") }
 func (f *flagSlice) Set(v string) error {
+	parts := strings.SplitN(v, "=", 2)
+	if len(parts) != 2 || parts[0] == "" {
+		return fmt.Errorf("invalid -var %q: expected key=value", v)
+	}
 	*f = append(*f, v)
 	return nil
 }
