@@ -174,7 +174,15 @@ func (e *Engine) executeSingleStage(ctx context.Context, st *schema.Stage, name 
 
 	// Container-based execution
 	if st.Container != nil {
-		if err := e.runContainer(ctx, st); err != nil {
+		image := e.interpolateWithEach(st.Container.Image, eachValue)
+		script := e.interpolateWithEach(st.Script, eachValue)
+		if e.DryRun {
+			if script != "" {
+				e.Log.Info(name, fmt.Sprintf("(dry-run) docker run --rm %s sh -c %s", image, script))
+			} else {
+				e.Log.Info(name, fmt.Sprintf("(dry-run) docker run --rm %s", image))
+			}
+		} else if err := e.runContainer(ctx, name, image, script); err != nil {
 			e.Log.Error(name, fmt.Sprintf("failed: %v", err))
 			return Result{Stage: name, Status: "failed", Duration: time.Since(start), Err: err}
 		}
@@ -222,23 +230,24 @@ func (e *Engine) runScript(ctx context.Context, stage, script string) error {
 }
 
 // runContainer runs a stage inside a docker container.
-func (e *Engine) runContainer(ctx context.Context, st *schema.Stage) error {
-	image := st.Container.Image
-	e.Log.Info(st.Name, fmt.Sprintf("🐳 pulling %s", image))
+func (e *Engine) runContainer(ctx context.Context, stage, image, script string) error {
+	e.Log.Info(stage, fmt.Sprintf("🐳 pulling %s", image))
 
 	pullCmd := exec.CommandContext(ctx, "docker", "pull", image)
 	if out, err := pullCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker pull %s: %s (%w)", image, string(out), err)
 	}
 
-	script := e.interpolateWithEach(st.Script, nil)
-	args := []string{"run", "--rm", image, "sh", "-c", script}
+	args := []string{"run", "--rm", image}
+	if script != "" {
+		args = append(args, "sh", "-c", script)
+	}
 	runCmd := exec.CommandContext(ctx, "docker", args...)
 	runCmd.Env = os.Environ()
 	out, err := runCmd.CombinedOutput()
 	if len(out) > 0 {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			e.Log.Info(st.Name, fmt.Sprintf("🐳 %s", line))
+			e.Log.Info(stage, fmt.Sprintf("🐳 %s", line))
 		}
 	}
 	return err
