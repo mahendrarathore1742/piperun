@@ -179,3 +179,84 @@ locals {
 		})
 	}
 }
+
+func TestParseSchemaValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "unknown_top_level_block",
+			src: `
+stge "hello" {
+  script = "echo hi"
+}
+`,
+		},
+		{
+			name: "unknown_top_level_attribute",
+			src: `
+version = 2
+`,
+		},
+		{
+			name: "multiple_piperun_blocks",
+			src: `
+piperun { version = 1 }
+piperun { version = 2 }
+`,
+		},
+		{
+			name: "duplicate_stage",
+			src: `
+stage "a" { script = "echo 1" }
+stage "a" { script = "echo 2" }
+`,
+		},
+		{
+			name: "duplicate_variable",
+			src: `
+variable "v" { default = "1" }
+variable "v" { default = "2" }
+`,
+		},
+		{
+			name: "multiple_containers",
+			src: `
+stage "a" {
+  container { image = "alpine" }
+  container { image = "ubuntu" }
+  script = "echo hi"
+}
+`,
+		},
+		{
+			name: "multiple_pre_hooks",
+			src: `
+stage "a" {
+  pre_hook { script = "echo 1" }
+  pre_hook { script = "echo 2" }
+  script = "echo hi"
+}
+`,
+		},
+		{
+			name: "multiple_post_hooks",
+			src: `
+stage "a" {
+  post_hook { script = "echo 1" }
+  post_hook { script = "echo 2" }
+  script = "echo hi"
+}
+`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.src), tc.name+".hcl"); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

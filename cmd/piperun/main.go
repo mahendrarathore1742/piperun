@@ -24,6 +24,7 @@ import (
 	"github.com/piperun/piperun/internal/engine"
 	"github.com/piperun/piperun/internal/formatter"
 	"github.com/piperun/piperun/internal/parser"
+	"github.com/piperun/piperun/internal/schema"
 )
 
 const version = "0.1.0"
@@ -61,17 +62,22 @@ func main() {
 		os.Exit(0)
 	}
 
+	// -validate mode
+	if doValidate {
+		validated, err := validateFile(filePath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("✓ %s is valid (%d stages, %d variables)\n", filePath, len(validated.Stages), len(validated.Variables))
+		os.Exit(0)
+	}
+
 	// Parse the pipeline
 	pipeline, err := parser.ParseFile(filePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
-	}
-
-	// -validate mode
-	if doValidate {
-		fmt.Printf("✓ %s is valid (%d stages, %d variables)\n", filePath, len(pipeline.Stages), len(pipeline.Variables))
-		os.Exit(0)
 	}
 
 	// Determine lifecycle, allow/block from positional args
@@ -115,6 +121,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\nerror: %v\n", runErr)
 		os.Exit(1)
 	}
+}
+
+func validateFile(path string) (*schema.Pipeline, error) {
+	pipeline, err := parser.ParseFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := engine.ResolveLayers(pipeline); err != nil {
+		return nil, err
+	}
+	return pipeline, nil
 }
 
 // flagSlice allows repeatable -var flags.

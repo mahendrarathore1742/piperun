@@ -24,7 +24,6 @@ type rawFile struct {
 	Stages    []rawStage    `hcl:"stage,block"`
 	Variables []rawVariable `hcl:"variable,block"`
 	Locals    []rawLocals   `hcl:"locals,block"`
-	Remain    hcl.Body      `hcl:",remain"`
 }
 
 type rawPiperun struct {
@@ -189,12 +188,18 @@ func Parse(src []byte, filename string) (*schema.Pipeline, error) {
 	}
 
 	// version
-	if len(raw.Piperun) > 0 {
+	if len(raw.Piperun) > 1 {
+		return nil, fmt.Errorf("decode error: multiple piperun blocks are not allowed")
+	}
+	if len(raw.Piperun) == 1 {
 		p.Version = raw.Piperun[0].Version
 	}
 
 	// variables
 	for _, v := range raw.Variables {
+		if _, exists := p.Variables[v.Name]; exists {
+			return nil, fmt.Errorf("decode error: duplicate variable %q", v.Name)
+		}
 		sv := &schema.Variable{Name: v.Name}
 		if v.Type != nil {
 			sv.Type = *v.Type
@@ -215,6 +220,18 @@ func Parse(src []byte, filename string) (*schema.Pipeline, error) {
 
 	// stages
 	for _, s := range raw.Stages {
+		if _, exists := p.Stages[s.Name]; exists {
+			return nil, fmt.Errorf("decode error: duplicate stage %q", s.Name)
+		}
+		if len(s.Container) > 1 {
+			return nil, fmt.Errorf("decode error: stage %q has multiple container blocks", s.Name)
+		}
+		if len(s.PreHook) > 1 {
+			return nil, fmt.Errorf("decode error: stage %q has multiple pre_hook blocks", s.Name)
+		}
+		if len(s.PostHook) > 1 {
+			return nil, fmt.Errorf("decode error: stage %q has multiple post_hook blocks", s.Name)
+		}
 		st := &schema.Stage{Name: s.Name}
 		if s.Script != nil {
 			st.Script = *s.Script
