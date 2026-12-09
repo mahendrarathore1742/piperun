@@ -47,19 +47,27 @@ func New(p *schema.Pipeline) *Engine {
 	}
 }
 
-// Run executes the full pipeline.
-func (e *Engine) Run(ctx context.Context) ([]Result, error) {
-	e.Log.System(fmt.Sprintf("piperun (version=%d, lifecycle=%s)", e.Pipeline.Version, e.Lifecycle))
-
-	// Build DAG
+// ResolveLayers builds the stage dependency graph and returns concurrent execution layers.
+func ResolveLayers(p *schema.Pipeline) ([]dag.Layer, error) {
 	g := dag.New()
-	for name, st := range e.Pipeline.Stages {
+	for name, st := range p.Stages {
 		g.AddNode(name, st.DependsOn)
 	}
 
 	layers, err := g.Resolve()
 	if err != nil {
 		return nil, fmt.Errorf("dag resolve: %w", err)
+	}
+	return layers, nil
+}
+
+// Run executes the full pipeline.
+func (e *Engine) Run(ctx context.Context) ([]Result, error) {
+	e.Log.System(fmt.Sprintf("piperun (version=%d, lifecycle=%s)", e.Pipeline.Version, e.Lifecycle))
+
+	layers, err := ResolveLayers(e.Pipeline)
+	if err != nil {
+		return nil, err
 	}
 
 	var allResults []Result
