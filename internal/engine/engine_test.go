@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/piperun/piperun/internal/schema"
@@ -262,5 +265,116 @@ func TestEvalConditionTruthy(t *testing.T) {
 	t.Setenv("TEST_ZERO", "0")
 	if eng.evalCondition(`env("TEST_ZERO")`) {
 		t.Error("expected '0' to be falsy")
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+
+	fn()
+
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestEngineDryRunContainer(t *testing.T) {
+	// Ensure neither docker nor sh can be resolved or executed in dry-run mode.
+	t.Setenv("PATH", t.TempDir())
+
+	p := &schema.Pipeline{
+		Version: 2,
+		Stages: map[string]*schema.Stage{
+			"in_docker": {
+				Name:      "in_docker",
+				Container: &schema.Container{Image: "node:${var.node_ver}-alpine"},
+				Script:    "node --version && echo ${local.env}",
+				PreHook:   &schema.Hook{Script: "echo pre ${var.node_ver}"},
+				PostHook:  &schema.Hook{Script: "echo post ${local.env}"},
+			},
+		},
+		Variables: make(map[string]*schema.Variable),
+		Locals:    map[string]string{"env": "ci"},
+	}
+
+	eng := New(p)
+	eng.DryRun = true
+	eng.Variables["node_ver"] = "20"
+
+	var (
+		results []Result
+		runErr  error
+	)
+	out := captureStdout(t, func() {
+		results, runErr = eng.Run(context.Background())
+	})
+
+	if runErr != nil {
+		t.Fatalf("unexpected error in dry-run: %v", runErr)
+	}
+	if len(results) != 1 || results[0].Status != "success" {
+		t.Fatalf("expected 1 success result, got %+v", results)
+	}
+	for _, want := range []string{
+		"(dry-run) pre_hook: echo pre 20",
+		"(dry-run) docker run --rm node:20-alpine sh -c node --version && echo ci",
+		"(dry-run) post_hook: echo post ci",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected output to contain %q, got:\n%s", want, out)
+		}
+	}
+}
+
+func TestEngineDryRunContainerNoScript(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+
+	p := &schema.Pipeline{
+		Version: 2,
+		Stages: map[string]*schema.Stage{
+			"in_docker": {
+				Name:      "in_docker",
+				Container: &schema.Container{Image: "hello-world"},
+			},
+		},
+		Variables: make(map[string]*schema.Variable),
+		Locals:    make(map[string]string),
+	}
+
+	eng := New(p)
+	eng.DryRun = true
+
+	var (
+		results []Result
+		runErr  error
+	)
+	out := captureStdout(t, func() {
+		results, runErr = eng.Run(context.Background())
+	})
+
+	if runErr != nil {
+		t.Fatalf("unexpected error in dry-run: %v", runErr)
+	}
+	if len(results) != 1 || results[0].Status != "success" {
+		t.Fatalf("expected 1 success result, got %+v", results)
+	}
+	want := "(dry-run) docker run --rm hello-world"
+	if !strings.Contains(out, want) {
+		t.Errorf("expected output to contain %q, got:\n%s", want, out)
 	}
 }
