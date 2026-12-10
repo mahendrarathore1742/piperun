@@ -186,7 +186,7 @@ piperun/
 ├── internal/
 │   ├── dag/             # DAG builder & topological sort
 │   ├── engine/          # Execution engine (parallel, hooks, containers)
-│   ├── formatter/       # HCL formatter ("piperun fmt")
+│   ├── formatter/       # HCL formatter ("piperun -fmt")
 │   ├── logger/          # Coloured, per-stage logging
 │   ├── parser/          # HCL parser → schema.Pipeline
 │   └── schema/          # Data types (Pipeline, Stage, Variable, etc.)
