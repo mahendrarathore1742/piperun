@@ -526,3 +526,40 @@ func TestEvalConditionEdgeCases(t *testing.T) {
 		t.Error("expected invalid combined lookup expression to evaluate false")
 	}
 }
+
+func TestEngineDeclaredVarDefaultsAndUnsetFallback(t *testing.T) {
+	p := &schema.Pipeline{
+		Version: 2,
+		Stages: map[string]*schema.Stage{
+			"show": {
+				Name:   "show",
+				If:     `var("mode") == "fast" && var("token") == ""`,
+				Script: "echo mode=${var.mode} token=[${var.token}]",
+			},
+		},
+		Variables: map[string]*schema.Variable{
+			"mode":  {Name: "mode", Default: "fast"},
+			"token": {Name: "token"}, // no default
+		},
+		Locals: make(map[string]string),
+	}
+
+	eng := New(p)
+	var (
+		results []Result
+		runErr  error
+	)
+	out := captureStdout(t, func() {
+		results, runErr = eng.Run(context.Background())
+	})
+
+	if runErr != nil {
+		t.Fatalf("unexpected error running stage with unset variable: %v", runErr)
+	}
+	if len(results) != 1 || results[0].Status != "success" {
+		t.Fatalf("expected 1 success result, got %+v", results)
+	}
+	if !strings.Contains(out, "mode=fast token=[]") {
+		t.Errorf("expected output to contain %q, got:\n%s", "mode=fast token=[]", out)
+	}
+}

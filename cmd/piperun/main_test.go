@@ -97,14 +97,18 @@ func TestParseCLIErrors(t *testing.T) {
 
 func TestBuildVarMap(t *testing.T) {
 	defined := map[string]*schema.Variable{
-		"service": {Name: "service", Default: "myapp"},
-		"env":     {Name: "env", Default: "dev"},
+		"service":    {Name: "service", Default: "myapp"},
+		"env":        {Name: "env", Default: "dev"},
+		"token":      {Name: "token"},
+		"overridden": {Name: "overridden", Default: "nonempty"},
 	}
-	got := buildVarMap([]string{"env=prod", "extra=1=2"}, defined)
+	got := buildVarMap([]string{"env=prod", "overridden=", "extra=1=2"}, defined)
 	want := map[string]string{
-		"service": "myapp",
-		"env":     "prod",
-		"extra":   "1=2",
+		"service":    "myapp",
+		"env":        "prod",
+		"token":      "",
+		"overridden": "",
+		"extra":      "1=2",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("buildVarMap = %v, want %v", got, want)

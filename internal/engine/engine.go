@@ -259,26 +259,49 @@ func (e *Engine) runContainer(ctx context.Context, stage, image, script string) 
 	return err
 }
 
+// variableValue resolves a pipeline variable from explicit overrides first,
+// falling back to its declared default value in Pipeline.Variables.
+func (e *Engine) variableValue(key string) (string, bool) {
+	if val, ok := e.Variables[key]; ok {
+		return val, true
+	}
+	if e.Pipeline != nil {
+		if vDef, ok := e.Pipeline.Variables[key]; ok {
+			return vDef.Default, true
+		}
+	}
+	return "", false
+}
+
 // interpolateWithEach performs ${local.xxx}, ${var.xxx}, and ${each.value} substitution.
 func (e *Engine) interpolateWithEach(s string, eachValue *string) string {
 	result := s
 	// Expand locals first (in bounded passes) so locals can reference other locals or ${var.xxx}.
-	for pass := 0; pass < len(e.Pipeline.Locals); pass++ {
-		changed := false
-		for k, v := range e.Pipeline.Locals {
-			placeholder := fmt.Sprintf("${local.%s}", k)
-			if strings.Contains(result, placeholder) {
-				result = strings.ReplaceAll(result, placeholder, v)
-				changed = true
+	if e.Pipeline != nil {
+		for pass := 0; pass < len(e.Pipeline.Locals); pass++ {
+			changed := false
+			for k, v := range e.Pipeline.Locals {
+				placeholder := fmt.Sprintf("${local.%s}", k)
+				if strings.Contains(result, placeholder) {
+					result = strings.ReplaceAll(result, placeholder, v)
+					changed = true
+				}
+			}
+			if !changed {
+				break
 			}
 		}
-		if !changed {
-			break
-		}
 	}
-	// Variable interpolation
+	// Variable interpolation (explicit overrides first, then declared defaults)
 	for k, v := range e.Variables {
 		result = strings.ReplaceAll(result, fmt.Sprintf("${var.%s}", k), v)
+	}
+	if e.Pipeline != nil {
+		for k, vDef := range e.Pipeline.Variables {
+			if _, ok := e.Variables[k]; !ok {
+				result = strings.ReplaceAll(result, fmt.Sprintf("${var.%s}", k), vDef.Default)
+			}
+		}
 	}
 	// each.value interpolation
 	if eachValue != nil {
@@ -554,7 +577,7 @@ func (e *Engine) resolveValueRaw(expr string) string {
 		if kind == "env" {
 			return os.Getenv(key)
 		}
-		if val, exists := e.Variables[key]; exists {
+		if val, exists := e.variableValue(key); exists {
 			return val
 		}
 		return ""
