@@ -81,5 +81,6 @@ func (l *Logger) System(msg string) {
 
 // Done prints the final elapsed time.
 func (l *Logger) Done() {
-	fmt.Printf("%s%s • took %s%s\n", Bold, l.elapsed(), l.elapsed(), Reset)
+	elapsed := l.elapsed()
+	fmt.Printf("%s%s • took %s%s\n", Bold, elapsed, elapsed, Reset)
 }

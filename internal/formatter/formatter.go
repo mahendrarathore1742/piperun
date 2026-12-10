@@ -1,4 +1,4 @@
-// Package formatter provides "piperun fmt" functionality — reads an HCL file
+// Package formatter provides "piperun -fmt" functionality — reads an HCL file
 // and writes it back in canonical formatting.
 package formatter
 
