@@ -110,7 +110,7 @@ func buildVarMap(vars []string, defined map[string]*schema.Variable) map[string]
 		}
 	}
 	for k, vDef := range defined {
-		if _, ok := varMap[k]; !ok && vDef.Default != "" {
+		if _, ok := varMap[k]; !ok {
 			varMap[k] = vDef.Default
 		}
 	}
