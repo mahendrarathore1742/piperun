@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
@@ -324,8 +325,8 @@ func (e *Engine) evalCondition(expr string) bool {
 		return !e.evalCondition(expr[1:])
 	}
 
-	// Handle parenthesized expressions: (expr)
-	if strings.HasPrefix(expr, "(") && strings.HasSuffix(expr, ")") {
+	// Handle parenthesized expressions only when outer '(' matches outer ')'.
+	if hasMatchingOuterParens(expr) {
 		return e.evalCondition(expr[1 : len(expr)-1])
 	}
 
@@ -342,18 +343,21 @@ func (e *Engine) evalCondition(expr string) bool {
 	return e.resolveValue(expr)
 }
 
-// findOperatorOutsideParens finds the last occurrence of op that is not inside
-// parentheses or quotes, returning its index or -1 if not found.
-func findOperatorOutsideParens(expr, op string) int {
+// scanOutsideQuotes walks expr left-to-right outside quotes, updating paren
+// depth and invoking visit on each unquoted character until visit returns true.
+func scanOutsideQuotes(expr string, visit func(i int, depth int) bool) {
 	depth := 0
 	inQuote := false
 	quoteChar := byte(0)
 
-	for i := len(expr) - 1; i >= 0; i-- {
+	for i := 0; i < len(expr); i++ {
 		c := expr[i]
-
 		if inQuote {
-			if c == quoteChar && (i == 0 || expr[i-1] != '\\') {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quoteChar {
 				inQuote = false
 			}
 			continue
@@ -363,41 +367,94 @@ func findOperatorOutsideParens(expr, op string) int {
 		case '"', '\'':
 			inQuote = true
 			quoteChar = c
-		case ')':
-			depth++
 		case '(':
+			depth++
+			if visit(i, depth) {
+				return
+			}
+		case ')':
 			depth--
+			if visit(i, depth) {
+				return
+			}
 		default:
-			if depth == 0 && i >= len(op)-1 {
-				matched := true
-				for j := 0; j < len(op); j++ {
-					if expr[i-(len(op)-1)+j] != op[j] {
-						matched = false
-						break
-					}
-				}
-				if matched {
-					if (op == ">" || op == "<") && i > 0 {
-						prev := expr[i-1]
-						if prev == '=' || prev == '!' {
-							continue
-						}
-					}
-					return i - (len(op) - 1)
-				}
+			if visit(i, depth) {
+				return
 			}
 		}
 	}
-	return -1
+}
+
+// hasMatchingOuterParens reports whether expr is wrapped in a single matching
+// pair of outer parentheses (e.g. "(a && b)" is true, "(a) != (b)" is false).
+func hasMatchingOuterParens(expr string) bool {
+	if len(expr) < 2 || expr[0] != '(' || expr[len(expr)-1] != ')' {
+		return false
+	}
+	matched := false
+	scanOutsideQuotes(expr, func(i int, depth int) bool {
+		if depth == 0 {
+			matched = i == len(expr)-1
+			return true
+		}
+		return false
+	})
+	return matched
+}
+
+// isSubCondition reports whether expr represents a boolean sub-expression rather
+// than a plain value lookup or literal.
+func isSubCondition(expr string) bool {
+	expr = strings.TrimSpace(expr)
+	for hasMatchingOuterParens(expr) {
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
+	}
+	if strings.HasPrefix(expr, "!") {
+		return true
+	}
+	for _, op := range []string{"||", "&&", "=~", "!~", "==", "!=", ">=", "<=", ">", "<"} {
+		if findOperatorOutsideParens(expr, op) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// findOperatorOutsideParens finds the last occurrence of op that is not inside
+// parentheses or quotes, returning its index or -1 if not found.
+func findOperatorOutsideParens(expr, op string) int {
+	lastIdx := -1
+	skipUntil := -1
+	scanOutsideQuotes(expr, func(i int, depth int) bool {
+		if i < skipUntil || depth != 0 || !strings.HasPrefix(expr[i:], op) {
+			return false
+		}
+		if (op == ">" || op == "<") && ((i+1 < len(expr) && expr[i+1] == '=') || (i > 0 && (expr[i-1] == '=' || expr[i-1] == '!'))) {
+			return false
+		}
+		lastIdx = i
+		skipUntil = i + len(op)
+		return false
+	})
+	return lastIdx
 }
 
 // evalBinaryOp evaluates a binary operation like left op right.
 func (e *Engine) evalBinaryOp(left, op, right string) bool {
+	if (op == "==" || op == "!=") && (isSubCondition(left) || isSubCondition(right)) {
+		leftVal := e.resolveComparisonOperand(left)
+		rightVal := e.resolveComparisonOperand(right)
+		if op == "==" {
+			return leftVal == rightVal
+		}
+		return leftVal != rightVal
+	}
+
 	leftVal := e.resolveValueRaw(left)
 	rightVal := e.resolveValueRaw(right)
 
-	if leftNum, err1 := strconv.ParseFloat(leftVal, 64); err1 == nil {
-		if rightNum, err2 := strconv.ParseFloat(rightVal, 64); err2 == nil {
+	if leftNum, err1 := strconv.ParseFloat(leftVal, 64); err1 == nil && !math.IsNaN(leftNum) && !math.IsInf(leftNum, 0) {
+		if rightNum, err2 := strconv.ParseFloat(rightVal, 64); err2 == nil && !math.IsNaN(rightNum) && !math.IsInf(rightNum, 0) {
 			switch op {
 			case "==":
 				return leftNum == rightNum
@@ -415,68 +472,118 @@ func (e *Engine) evalBinaryOp(left, op, right string) bool {
 		}
 	}
 
-	leftStr := strings.Trim(leftVal, "\"")
-	rightStr := strings.Trim(rightVal, "\"")
-
 	switch op {
 	case "==":
-		return leftStr == rightStr
+		return leftVal == rightVal
 	case "!=":
-		return leftStr != rightStr
+		return leftVal != rightVal
 	case ">":
-		return leftStr > rightStr
+		return leftVal > rightVal
 	case "<":
-		return leftStr < rightStr
+		return leftVal < rightVal
 	case ">=":
-		return leftStr >= rightStr
+		return leftVal >= rightVal
 	case "<=":
-		return leftStr <= rightStr
+		return leftVal <= rightVal
 	case "=~":
-		re, err := regexp.Compile(rightStr)
+		re, err := regexp.Compile(rightVal)
 		if err != nil {
 			return false
 		}
-		return re.MatchString(leftStr)
+		return re.MatchString(leftVal)
 	case "!~":
-		re, err := regexp.Compile(rightStr)
+		re, err := regexp.Compile(rightVal)
 		if err != nil {
 			return true
 		}
-		return !re.MatchString(leftStr)
+		return !re.MatchString(leftVal)
 	}
 
 	return false
 }
 
+func (e *Engine) resolveComparisonOperand(expr string) string {
+	if isSubCondition(expr) {
+		return strconv.FormatBool(e.evalCondition(expr))
+	}
+	return e.resolveValueRaw(expr)
+}
+
+func parseLookupExpr(expr string) (kind, key string, ok bool) {
+	if len(expr) < 7 || !strings.HasSuffix(expr, "\")") {
+		return "", "", false
+	}
+	switch {
+	case strings.HasPrefix(expr, "env(\""):
+		key = expr[5 : len(expr)-2]
+		kind = "env"
+	case strings.HasPrefix(expr, "var(\""):
+		key = expr[5 : len(expr)-2]
+		kind = "var"
+	default:
+		return "", "", false
+	}
+	if strings.ContainsRune(key, '"') {
+		return "", "", false
+	}
+	return kind, key, true
+}
+
 // resolveValue returns true if the expression is truthy.
+// Unrecognized standalone expressions fail safe and return false.
 func (e *Engine) resolveValue(expr string) bool {
-	val := e.resolveValueRaw(expr)
-	return val != "" && val != "false" && val != "0"
+	expr = strings.TrimSpace(expr)
+	for hasMatchingOuterParens(expr) {
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
+	}
+	if _, _, ok := parseLookupExpr(expr); ok {
+		val := e.resolveValueRaw(expr)
+		return val != "" && val != "false" && val != "0"
+	}
+	return expr == "true" || expr == `"true"`
 }
 
 // resolveValueRaw returns the raw string value of an expression.
 func (e *Engine) resolveValueRaw(expr string) string {
 	expr = strings.TrimSpace(expr)
-
-	// env("KEY")
-	if strings.HasPrefix(expr, "env(\"") && strings.HasSuffix(expr, "\")") {
-		key := expr[5 : len(expr)-2]
-		return os.Getenv(key)
+	for hasMatchingOuterParens(expr) {
+		expr = strings.TrimSpace(expr[1 : len(expr)-1])
 	}
 
-	// var("KEY")
-	if strings.HasPrefix(expr, "var(\"") && strings.HasSuffix(expr, "\")") {
-		key := expr[5 : len(expr)-2]
-		if val, ok := e.Variables[key]; ok {
+	if kind, key, ok := parseLookupExpr(expr); ok {
+		if kind == "env" {
+			return os.Getenv(key)
+		}
+		if val, exists := e.Variables[key]; exists {
 			return val
 		}
 		return ""
 	}
 
-	// Strip quotes if present
-	if strings.HasPrefix(expr, "\"") && strings.HasSuffix(expr, "\"") {
-		return expr[1 : len(expr)-1]
+	// Strip quotes and unescape \" and \\ if present
+	if len(expr) >= 2 && strings.HasPrefix(expr, "\"") && strings.HasSuffix(expr, "\"") {
+		return unescapeQuoted(expr[1 : len(expr)-1])
 	}
 
 	return expr
+}
+
+func unescapeQuoted(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			if next == '\\' || next == '"' {
+				b.WriteByte(next)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

@@ -471,3 +471,58 @@ func TestEngineAllowForceIncludeWithLifecycle(t *testing.T) {
 		t.Errorf("unexpected statuses with lifecycle+allow: %v", got2)
 	}
 }
+
+func TestEvalConditionEdgeCases(t *testing.T) {
+	eng := New(&schema.Pipeline{
+		Variables: make(map[string]*schema.Variable),
+		Locals:    make(map[string]string),
+	})
+
+	t.Setenv("TEST_A", "1")
+	t.Setenv("TEST_B", "1")
+	t.Setenv("TEST_BS", `foo\`)
+	t.Setenv("TEST_QUOTED", `"hello"`)
+	t.Setenv("TEST_NAN", "nan")
+	t.Setenv("TEST_INF", "inf")
+
+	// Matching outer parens vs adjacent parenthesized groups
+	if !eng.evalCondition(`(env("TEST_A") == "1") != (env("TEST_B") == "2")`) {
+		t.Error("expected (A==1) != (B==2) to be true")
+	}
+	if eng.evalCondition(`(env("TEST_A") == "1") == (env("TEST_B") == "2")`) {
+		t.Error("expected (A==1) == (B==2) to be false")
+	}
+	if !eng.evalCondition(`((env("TEST_A")) == "1")`) {
+		t.Error("expected wrapped value lookup to equal 1")
+	}
+	if !eng.evalCondition(`(env("TEST_A") == "1") == "true"`) {
+		t.Error("expected (A==1) == \"true\" to be true")
+	}
+
+	// Trailing escaped backslash and embedded escaped quotes
+	if !eng.evalCondition(`env("TEST_BS") == "foo\\"`) {
+		t.Error("expected trailing escaped backslash to match")
+	}
+	if !eng.evalCondition(`env("TEST_QUOTED") == "\"hello\""`) {
+		t.Error("expected embedded escaped quotes to match")
+	}
+
+	// Non-finite floats ("nan", "inf") compare as strings rather than IEEE NaN
+	if !eng.evalCondition(`env("TEST_NAN") == "nan"`) {
+		t.Error("expected nan == nan to be true")
+	}
+	if !eng.evalCondition(`env("TEST_INF") == "inf"`) {
+		t.Error("expected inf == inf to be true")
+	}
+
+	// Malformed or unrecognized standalone expressions should fail safe to false
+	if eng.evalCondition(`"`) {
+		t.Error("expected malformed lone quote to evaluate false")
+	}
+	if eng.evalCondition(`unrecognized_expr`) {
+		t.Error("expected unrecognized expression to evaluate false")
+	}
+	if eng.evalCondition(`env("TEST_A") + env("TEST_B")`) {
+		t.Error("expected invalid combined lookup expression to evaluate false")
+	}
+}
