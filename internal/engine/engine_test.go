@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -561,5 +562,24 @@ func TestEngineDeclaredVarDefaultsAndUnsetFallback(t *testing.T) {
 	}
 	if !strings.Contains(out, "mode=fast token=[]") {
 		t.Errorf("expected output to contain %q, got:\n%s", "mode=fast token=[]", out)
+	}
+}
+
+func TestShellCommandForOS(t *testing.T) {
+	cases := []struct {
+		goos     string
+		wantCmd  string
+		wantArgs []string
+	}{
+		{goos: "linux", wantCmd: "sh", wantArgs: []string{"-c", "echo hi"}},
+		{goos: "darwin", wantCmd: "sh", wantArgs: []string{"-c", "echo hi"}},
+		{goos: "windows", wantCmd: "cmd", wantArgs: []string{"/C", "echo hi"}},
+	}
+
+	for _, tc := range cases {
+		cmd, args := shellCommandForOS(tc.goos, "echo hi")
+		if cmd != tc.wantCmd || !reflect.DeepEqual(args, tc.wantArgs) {
+			t.Errorf("shellCommandForOS(%q) = (%q, %v), want (%q, %v)", tc.goos, cmd, args, tc.wantCmd, tc.wantArgs)
+		}
 	}
 }

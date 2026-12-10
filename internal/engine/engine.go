@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,9 +223,17 @@ func (e *Engine) executeSingleStage(ctx context.Context, st *schema.Stage, name 
 	return Result{Stage: name, Status: "success", Duration: time.Since(start)}
 }
 
+func shellCommandForOS(goos, script string) (string, []string) {
+	if goos == "windows" {
+		return "cmd", []string{"/C", script}
+	}
+	return "sh", []string{"-c", script}
+}
+
 // runScript executes a shell script line.
 func (e *Engine) runScript(ctx context.Context, stage, script string) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	shell, args := shellCommandForOS(runtime.GOOS, script)
+	cmd := exec.CommandContext(ctx, shell, args...)
 	cmd.Env = os.Environ()
 	out, err := cmd.CombinedOutput()
 	if len(out) > 0 {
